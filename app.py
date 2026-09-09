@@ -1300,6 +1300,19 @@ def video_state_route():
             "logs": video_state["logs"][-30:],
             "video_duration": video_state["video_duration"],
         }
+        # extracting / bg_generating 阶段回传关键帧
+        if video_state["step"] in ("extracting", "replacing"):
+            safe["keyframes"] = [
+                {
+                    "id": v["id"],
+                    "name": v["name"],
+                    "keyframe": v.get("keyframe", "").replace("\\", "/"),
+                    "status": v.get("status", ""),
+                    "bg_saved_path": v.get("bg_saved_path", "").replace("\\", "/"),
+                }
+                for v in video_state["videos"]
+                if v.get("keyframe")
+            ]
         # awaiting_confirm 阶段回传图片列表（含 id/url）
         if video_state["step"] == "awaiting_confirm":
             safe["bg_images"] = [

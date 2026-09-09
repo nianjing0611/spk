@@ -217,6 +217,65 @@ details summary:hover { color: var(--highlight2); }
 .mode-tab.active { color: var(--highlight); border-bottom-color: var(--highlight); text-shadow: var(--glow); }
 #imageMode { display: flex; flex: 1; flex-direction: row; overflow: hidden; }
 #videoMode { display: none; flex: 1; flex-direction: row; overflow: hidden; }
+
+/* 视频模式按钮 */
+#videoMode button {
+  background: transparent; border: 1px solid var(--border-light); color: var(--text);
+  border-radius: var(--radius-sm); cursor: pointer; font-weight: 500; transition: var(--transition);
+  text-transform: uppercase; letter-spacing: 1px; font-size: 12px;
+}
+#videoMode button:hover { border-color: var(--highlight); color: var(--highlight); box-shadow: var(--glow); }
+#btnVidStart { border-color: var(--green) !important; color: var(--green) !important; font-weight: 600; }
+#btnVidStart:hover { background: var(--green) !important; color: var(--bg) !important; box-shadow: 0 0 15px rgba(0,255,157,0.4); }
+#btnVidStart:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* 视频模式 textarea */
+#videoMode textarea {
+  background: rgba(13,20,32,0.6); border: 1px solid var(--border); color: var(--text);
+  border-radius: var(--radius-sm); font-size: 13px; transition: var(--transition); font-family: inherit;
+}
+#videoMode textarea:focus { outline: none; border-color: var(--highlight); box-shadow: 0 0 0 1px var(--highlight-glow); }
+
+/* 视频模式 select */
+#videoMode select {
+  background: rgba(13,20,32,0.8); border: 1px solid var(--border); color: var(--text);
+  border-radius: var(--radius-sm); cursor: pointer; transition: var(--transition);
+}
+#videoMode select:focus { outline: none; border-color: var(--highlight); }
+
+/* 关键帧网格 */
+#keyframeGrid img { border-radius: var(--radius-sm); }
+
+/* 勾选确认网格 */
+#bgImageGrid .confirm-item {
+  position: relative; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden;
+  cursor: pointer; transition: var(--transition);
+}
+#bgImageGrid .confirm-item:hover { border-color: var(--highlight); box-shadow: var(--glow); }
+#bgImageGrid .confirm-item.checked { border-color: var(--green); box-shadow: 0 0 10px rgba(0,255,157,0.3); }
+#bgImageGrid .confirm-item img { width: 100%; aspect-ratio: 1; object-fit: cover; }
+#bgImageGrid .confirm-item .confirm-label {
+  position: absolute; bottom: 0; left: 0; right: 0; background: rgba(0,0,0,0.7); color: var(--text-dim);
+  font-size: 9px; padding: 2px 4px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#bgImageGrid .confirm-item.checked .confirm-label { color: var(--green); }
+#bgImageGrid .confirm-item .confirm-check {
+  position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; border: 2px solid var(--border-light);
+  border-radius: 3px; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;
+  font-size: 12px; color: transparent; transition: var(--transition);
+}
+#bgImageGrid .confirm-item.checked .confirm-check {
+  border-color: var(--green); background: var(--green); color: var(--bg); font-weight: 700;
+}
+
+/* details 折叠样式 */
+#vidPromptVidDetails summary { list-style: none; }
+#vidPromptVidDetails summary::-webkit-details-marker { display: none; }
+#vidPromptVidDetails summary::before { content: '▸ '; color: var(--highlight); }
+#vidPromptVidDetails[open] summary::before { content: '▾ '; }
+
+/* 输出目录栏 */
+#videoMode .output-head { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
 </style>
 </head>
 <body>
@@ -367,15 +426,17 @@ details summary:hover { color: var(--highlight2); }
       </div>
 
       <div style="margin-top:10px;display:flex;gap:8px">
-        <button id="btnVidStart" style="flex:1;padding:9px" onclick="startVideoPipeline()">开始抽帧+换背景</button>
-        <button style="flex:1;padding:9px;background:var(--panel2);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text);cursor:pointer" onclick="stopVideoTask()">停止</button>
+        <button id="btnVidStart" style="flex:1;padding:10px" onclick="startVideoPipeline()">开始抽帧+换背景</button>
+        <button style="flex:1;padding:10px" onclick="stopVideoTask()">停止</button>
       </div>
 
       <!-- 勾选区 -->
-      <div id="vidConfirmArea" style="display:none;margin-top:12px">
+      <div id="vidConfirmArea" style="margin-top:12px">
         <div class="section-title">勾选确认（只对勾选的生成视频）</div>
-        <div id="bgImageGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin-top:6px;max-height:240px;overflow-y:auto"></div>
-        <button style="margin-top:8px;padding:9px;width:100%" onclick="confirmAndGenerate()">确认勾选项并生成视频</button>
+        <div id="bgImageGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin-top:6px;max-height:280px;overflow-y:auto">
+          <p style="font-size:11px;color:var(--text-dim);grid-column:1/-1;text-align:center;padding:16px 0">背景替换完成后将在此显示图片，勾选后生成视频</p>
+        </div>
+        <button id="btnVidConfirm" style="margin-top:8px;padding:9px;width:100%;opacity:0.4;cursor:not-allowed" onclick="confirmAndGenerate()" disabled>确认勾选项并生成视频</button>
       </div>
     </div>
 
@@ -1377,10 +1438,15 @@ function updateKeyframeGrid(images) {
     return;
   }
   grid.innerHTML = images.map(img => {
-    const name = img.name || img.split('/').pop();
+    const name = img.name || '';
+    const kfSrc = img.keyframe ? 'file:///' + img.keyframe.replace(/\\/g,'/') : '';
+    const bgSrc = img.bg_saved_path ? 'file:///' + img.bg_saved_path.replace(/\\/g,'/') : '';
+    const showSrc = bgSrc || kfSrc;
+    const statusText = img.bg_saved_path ? '✅ 背景替换完成' : (img.keyframe ? '关键帧已抽' : img.status || '');
     return `<div style="position:relative;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden;aspect-ratio:1">
-      <img src="${img.url || img}" style="width:100%;height:100%;object-fit:cover" title="${name}">
+      ${showSrc ? `<img src="${showSrc}" style="width:100%;height:100%;object-fit:cover" title="${name}">` : '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-dim);font-size:10px">无图</div>'}
       <div style="position:absolute;bottom:0;left:0;right:0;background:rgba(0,0,0,0.7);color:var(--highlight2);font-size:9px;padding:2px 4px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${name}</div>
+      <div style="position:absolute;top:2px;left:2px;background:rgba(0,0,0,0.6);color:${img.bg_saved_path ? 'var(--green)' : 'var(--text-dim)'};font-size:8px;padding:1px 4px;border-radius:2px">${statusText}</div>
     </div>`;
   }).join('');
 }
@@ -1468,11 +1534,14 @@ async function pollVideoState() {
     const lb = document.getElementById('vidLogBox');
     lb.innerHTML = (d.logs||[]).map(l => `<div class="log-line ${l.level||'info'}"><span class="time">${l.time}</span> <span class="msg">${l.msg}</span></div>`).join('');
     lb.scrollTop = lb.scrollHeight;
+    // 关键帧显示（extracting / bg_generating 阶段）
+    if (d.keyframes && d.keyframes.length > 0) {
+      updateKeyframeGrid(d.keyframes);
+    }
     // 勾选区（awaiting_confirm）
     if (d.step === 'awaiting_confirm' && _lastStep !== 'awaiting_confirm') {
       playNotificationSound();
       renderBgImages(d.bg_images || []);
-      document.getElementById('vidConfirmArea').style.display = 'block';
     }
     // 结束
     if (!d.running && _lastStep !== 'idle' && d.step === 'done') {
@@ -1488,20 +1557,29 @@ async function pollVideoState() {
 
 function renderBgImages(images) {
   const grid = document.getElementById('bgImageGrid');
-  grid.innerHTML = images.map(img => `
-    <div style="position:relative;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden">
-      <img src="file:///${img.bg_saved_path}" style="width:100%;display:block" alt="${img.name}">
-      <label style="position:absolute;top:4px;right:4px;background:rgba(0,0,0,0.7);padding:2px 6px;border-radius:2px;cursor:pointer">
-        <input type="checkbox" class="bg-check" data-id="${img.id}" checked> ${img.name}
-      </label>
-    </div>
-  `).join('');
+  grid.innerHTML = images.map(img => {
+    const src = img.bg_saved_path ? 'file:///' + img.bg_saved_path.replace(/\\/g,'/') : (img.url || '');
+    const name = img.name || '';
+    return `<div class="confirm-item checked" data-id="${img.id}" onclick="toggleConfirm(this)">
+      <img src="${src}" alt="${name}">
+      <div class="confirm-check">✓</div>
+      <div class="confirm-label">${name}</div>
+    </div>`;
+  }).join('');
+  // 启用确认按钮
+  const btn = document.getElementById('btnVidConfirm');
+  if (btn) { btn.disabled = false; btn.style.opacity = '1'; btn.style.cursor = 'pointer'; }
+}
+
+function toggleConfirm(el) {
+  el.classList.toggle('checked');
 }
 
 async function confirmAndGenerate() {
-  const ids = [...document.querySelectorAll('.bg-check:checked')].map(cb => parseInt(cb.dataset.id));
+  const ids = [...document.querySelectorAll('.confirm-item.checked')].map(el => parseInt(el.dataset.id));
   if (!ids.length) { alert('请至少勾选一张图'); return; }
-  document.getElementById('vidConfirmArea').style.display = 'none';
+  const btn = document.getElementById('btnVidConfirm');
+  if (btn) { btn.disabled = true; btn.style.opacity = '0.4'; btn.style.cursor = 'not-allowed'; }
   try {
     await fetch('/api/video/confirm', {
       method: 'POST', headers: {'Content-Type':'application/json'},
