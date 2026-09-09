@@ -1,4 +1,4 @@
-"""MyTool 主程序：Flask Web 应用，拖拽式即梦 AI 批量生图工具。
+﻿"""MyTool 主程序：Flask Web 应用，拖拽式即梦 AI 批量生图工具。
 
 MVP 阶段：同步调用即梦 CLI（--poll=180），双层循环 图片×prompts。
 """
@@ -145,12 +145,14 @@ def config_route():
         return jsonify(public_config(load_config()))
     data = request.json or {}
     cfg = load_config()
-    # 合并保存：跳过前端掩码 ***（不覆盖真实 key）
+    # 合并保存：跳过前端掩码 ***（不覆盖真实 key），以及空字符串的 api_key（不改变原 key）
     for k, v in data.items():
         if k in cfg and isinstance(cfg[k], dict) and isinstance(v, dict):
             for sk, sv in v.items():
                 if sv == "***":
                     continue  # 前端掩码值，保留原值
+                if sk == "api_key" and sv == "":
+                    continue  # Key 为空表示不修改
                 cfg[k][sk] = sv
         else:
             cfg[k] = v
@@ -341,9 +343,9 @@ def process_task(
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
     img_counter: dict[str, int] = {}
-    for f in out_path.glob("*.png"):
-        # 格式 name_001.png → 拆分 stem
-        parts = f.stem.rsplit("_", 1)
+    for f in out_path.glob("*_AI_*.png"):
+        # 格式 name_AI_001.png → 拆分 stem
+        parts = f.stem.rsplit("_AI_", 1)
         if len(parts) == 2:
             base, num_s = parts
             try:
@@ -359,7 +361,7 @@ def process_task(
             n += 1
             img_counter[img_name] = img_counter.get(img_name, 0) + 1
             seq = img_counter[img_name]
-            save_path = str(out_path / f"{img_name}_{seq:03d}.png")
+            save_path = str(out_path / f"{img_name}_AI_{seq:03d}.png")
             label = f"{img_name} x P{pi + 1}"
             tasks.append({
                 "idx": n,
@@ -542,14 +544,14 @@ def next_numbered_output(output_dir: str, name: str) -> str:
         d = Path(output_dir)
         d.mkdir(parents=True, exist_ok=True)
         max_n = 0
-        for f in d.glob(f"{name}_*.png"):
+        for f in d.glob(f"{name}_AI_*.png"):
             try:
-                num = int(f.stem.split("_")[-1])
+                num = int(f.stem.rsplit("_", 1)[-1])
                 if num > max_n:
                     max_n = num
             except ValueError:
                 pass
-        return str(d / f"{name}_{max_n + 1:03d}.png")
+        return str(d / f"{name}_AI_{max_n + 1:03d}.png")
 
 
 def download_image(url: str, dest: str):
@@ -566,6 +568,51 @@ def credit():
 
 
 # ==================== AI 生成 prompts 路由 ====================
+@app.route("/api/test-llm", methods=["POST"])
+def test_llm():
+    """Test LLM connectivity with given credentials (doesn't save anything)."""
+    data = request.json or {}
+    base_url = (data.get("base_url") or "").rstrip("/")
+    api_key = data.get("api_key") or ""
+    model = data.get("model") or ""
+
+    if not (base_url and api_key and model):
+        return jsonify({"ok": False, "error": "Base URL / API Key / 模型 都不能为空"}), 400
+
+    start = __import__("time").time()
+    try:
+        r = requests.post(
+            f"{base_url}/chat/completions",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+            json={
+                "model": model,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 10,
+            },
+            timeout=15,
+        )
+        latency = round((__import__("time").time() - start) * 1000)
+        if r.status_code == 200:
+            actual_model = r.json().get("model", model)
+            return jsonify({"ok": True, "model": actual_model, "latency_ms": latency})
+        elif r.status_code == 401:
+            return jsonify({"ok": False, "error": "API Key 无效 (401)，请检查 Key 是否正确"}), 401
+        elif r.status_code == 403:
+            return jsonify({"ok": False, "error": "API Key 无权限 (403)，可能余额不足或账号被禁用"}), 403
+        elif r.status_code == 404:
+            return jsonify({"ok": False, "error": f"模型不存在 (404)：{model}，请检查模型名是否正确"}), 404
+        elif r.status_code == 429:
+            return jsonify({"ok": False, "error": "请求过于频繁 (429)，请稍后再试"}), 429
+        else:
+            return jsonify({"ok": False, "error": f"HTTP {r.status_code}: {r.text[:200]}"}), r.status_code
+    except requests.exceptions.ConnectionError:
+        return jsonify({"ok": False, "error": "连接失败：无法访问该 API 地址，请检查 Base URL 和网络"}), 502
+    except requests.exceptions.Timeout:
+        return jsonify({"ok": False, "error": "连接超时 (15s)：API 响应过慢或被防火墙拦截"}), 504
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"{type(e).__name__}: {e}"}), 500
+
+
 @app.route("/api/ai-generate", methods=["POST"])
 def ai_generate():
     data = request.json or {}
@@ -573,10 +620,12 @@ def ai_generate():
     count = data.get("count", 10)
     cfg = load_config()
     llm_cfg = cfg.get("llm", {})
-    prompts = llm_provider.generate(product_info, count, llm_cfg)
+    prompts, source, llm_error = llm_provider.generate(product_info, count, llm_cfg)
     return jsonify({
         "prompts": prompts,
-        "is_local": not llm_provider.is_configured(llm_cfg),
+        "is_local": source == "local",
+        "source": source,
+        "error": llm_error,
     })
 
 
@@ -697,6 +746,13 @@ def version():
 @app.route("/api/check-update")
 def check_update():
     """检查 GitHub 是否有新版本（查 latest release，无则回退最新 tag）。"""
+    # 清理上次更新的残留状态，避免前端 _renderHasUpdate 被旧 "done" 覆盖
+    with state_lock:
+        if state["update_progress"].get("status") in ("done", "error"):
+            state["update_progress"] = {
+                "status": "idle", "version": "", "downloaded": 0,
+                "total": 0, "message": "", "zip_path": "",
+            }
     vi = get_version_info()
     repo = (vi.get("release_repo") or "").strip()
     if not repo:
@@ -813,6 +869,22 @@ def download_update():
 
     zip_path = UPDATES_DIR / f"MyTool_v{version}.zip"
     part_path = zip_path.with_suffix(".zip.part")
+
+    # === 已下载跳过：如果 zip 已存在且大小匹配，直接进入 downloaded 状态 ===
+    if zip_path.exists() and not part_path.exists():
+        existing_sz = zip_path.stat().st_size
+        if expected_size and abs(existing_sz - expected_size) <= max(4096, expected_size * 0.01):
+            with state_lock:
+                state["update_progress"].update({
+                    "status": "downloaded",
+                    "version": version,
+                    "downloaded": existing_sz,
+                    "total": existing_sz,
+                    "message": f"✅ v{version} 已下载，等待应用更新",
+                    "zip_path": str(zip_path),
+                })
+            add_log(f"[自动更新] v{version} 已存在且校验通过，跳过下载 ({existing_sz//1024} KB)")
+            return jsonify({"success": True, "skipped": True, "message": "更新包已存在，跳过下载"})
 
     def _worker():
         try:
@@ -952,11 +1024,12 @@ def apply_update():
         return jsonify({"success": False, "error": "缺少 apply_update.bat，无法应用更新"}), 500
 
     try:
-        # Experience 829940：升级应用与 Flask 分离；独立脚本执行替换与重启
+        # 直接启动 bat，CREATE_NEW_CONSOLE 开新窗口，DETACHED 让进程独立
+        # 不用 start /WAIT 嵌套 cmd.exe，避免路径/引号/空格问题
         subprocess.Popen(
-            ['cmd.exe', '/C', 'start', '', '/WAIT', 'cmd.exe', '/C', '"' + str(bat_path) + '"'],
+            [str(bat_path)],
             cwd=str(BASE_DIR),
-            creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0),
+            creationflags=subprocess.CREATE_NEW_CONSOLE | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0),
         )
     except Exception as e:
         with state_lock:

@@ -1,48 +1,88 @@
 @echo off
+setlocal EnableDelayedExpansion
 REM ======================================================
-REM  MyTool 自动更新脚本（在 Flask 退出后独立执行）
-REM  流程：等待5s让前端收完响应 → 杀 Flask 占用进程 →
-REM         python apply_update.py → 成功则重启 启动.bat
+REM  MyTool auto-update launcher (runs after Flask exits)
+REM  Flow: verify Python -> wait 5s -> kill Flask on :9527 ->
+REM        run apply_update.py -> find+restart launcher bat
 REM ======================================================
-chcp 65001 >nul
-setlocal
 cd /d "%~dp0"
 
+REM ====== Smart Python lookup ======
+set "PYEXE="
+where py >nul 2>nul && set "PYEXE=py"
+if not defined PYEXE where python >nul 2>nul && set "PYEXE=python"
+if not defined PYEXE goto :PY_MISSING_UPDATE
+
+"%PYEXE%" --version >nul 2>nul
+if !errorlevel! neq 0 (
+    echo [Warn] "%PYEXE%" found but not runnable [Store alias?]
+    set "PYEXE="
+    goto :PY_MISSING_UPDATE
+)
+
 echo.
 echo ======================================================
-echo   MyTool 自动更新中，请等待（不要关闭此窗口）...
+echo   MyTool auto-update in progress. DO NOT close window.
+echo   Python interpreter: !PYEXE!
 echo ======================================================
 echo.
 
-REM 1) 等待 5 秒，确保 Flask 已把响应发给前端，避免 TCP 连接中断
-echo [1/4] 等待前端响应 (5s)...
+REM 1) Wait for Flask HTTP response
+echo [1/4] Wait for frontend response [5s] ...
 timeout /t 5 /nobreak >nul
 
-REM 2) 杀掉占用 9527 端口的 python 进程（即正在跑 app.py 的 Flask）
-echo [2/4] 停止旧版 Flask 服务...
+REM 2) Kill Flask on port 9527
+echo [2/4] Stop old Flask service ...
 for /f "tokens=5" %%a in ('netstat -ano ^| findstr :9527 ^| findstr LISTENING') do (
-    echo    发现 PID=%%a，终止...
+    echo    Found PID=%%a, terminating ...
     taskkill /F /PID %%a >nul 2>nul
 )
 timeout /t 2 /nobreak >nul
 
-REM 3) 执行 apply_update.py（备份 + 解压覆盖 + 校验）
-echo [3/4] 应用更新包...
-python "%~dp0apply_update.py"
-set RC=%ERRORLEVEL%
+REM 3) Run apply_update.py (it will restart the app automatically)
+echo [3/3] Apply update package ...
+"!PYEXE!" "%~dp0apply_update.py"
+set RC=!errorlevel!
 
-if %RC% NEQ 0 (
-    echo.
-    echo [错误] 应用更新失败，错误码 %RC%。
-    echo   详情请查看 _updates\apply_*.log。
-    echo   软件已尽量自动回滚，请手动打开 启动.bat 重试。
-    echo.
+if !RC! NEQ 0 (
+    call :UPDATE_FAILED_MSG RC_VALUE:!RC!
     pause
-    exit /b %RC%
+    exit /b !RC!
 )
 
-REM 4) 成功：启动新的 启动.bat 并退出本窗口
-echo [4/4] 重启应用...
-timeout /t 2 /nobreak >nul
-start "" "%~dp0启动.bat"
+REM Python script already restarted the app, just close this window
+echo    Update complete. Closing in 3s ...
+timeout /t 3 /nobreak >nul
+exit /b 0
+
+
+REM ======================================================
+:PY_MISSING_UPDATE
+echo.
+echo ======================================================
+echo   [ERROR] No usable Python interpreter found
+echo ======================================================
+echo   1. Install Python 3.10+ from:
+echo      https://www.python.org/downloads/
+echo      [IMPORTANT] Tick "Add Python to PATH" in installer.
+echo.
+echo   2. If already installed:
+echo      Go to Settings -^> Apps -^> Advanced app settings
+echo      -^> App execution aliases. Disable BOTH python.exe
+echo      AND python3.exe aliases [Microsoft Store stubs].
+echo.
+echo   3. Close ALL cmd windows, re-run this bat.
+echo ======================================================
+pause
+exit /b 10
+
+:UPDATE_FAILED_MSG
+echo.
+echo ======================================================
+echo   [ERROR] Apply update failed. Exit code: %~2
+echo ======================================================
+echo   Details: check _updates\apply_*.log in the install dir.
+echo   The software tried to auto-rollback. Please manually
+echo   run the main bat to retry.
+echo ======================================================
 exit /b 0

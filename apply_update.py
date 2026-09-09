@@ -1,6 +1,6 @@
 """独立自动更新脚本（由 apply_update.bat 在 Flask 退出后调用）。
 
-读取 BASE_DIR/.update_pending.json → 备份旧文件 → 解压 MyTool_v{ver}.zip 覆盖 → 校验 → 写 status=done。
+读取 BASE_DIR/.update_pending.json → 备份旧文件 → 解压 MyTool_v{ver}.zip 覆盖 → 校验 → 写 status=done → 重启应用。
 失败时写 status=error，并尽量回滚。
 
 退出码: 0 成功, 1 失败
@@ -9,6 +9,7 @@ import os
 import sys
 import json
 import shutil
+import subprocess
 import zipfile
 import traceback
 from pathlib import Path
@@ -163,6 +164,9 @@ def main() -> int:
         # 6. 标记 done（main 启动时会读到并清理 pending）
         mark_status(pending, "done")
         log(f"=== 应用更新成功：v{version} → v{actual_ver} ===")
+
+        # 7. 重启应用（Python 处理 Unicode 文件名，不会出现 bat 的 codepage 问题）
+        restart_app()
         return 0
 
     except Exception as e:
@@ -184,6 +188,77 @@ def main() -> int:
         log(f"回滚完成，恢复 {restored}/{len(rollback_list)} 个旧文件。备份目录保留: {backup_dir}")
         mark_status(pending, "error", str(e))
         return 1
+
+
+def restart_app():
+    """找到启动 bat 并重启应用。用 Windows API 处理 Unicode 文件名，不走 cmd.exe。"""
+    log("正在重启应用...")
+    import time
+    time.sleep(2)
+
+    # 找启动 bat：优先已知名称，再按内容（含 app.py）匹配
+    launcher = None
+
+    # 方法 1：直接找「启动.bat」
+    candidate = BASE_DIR / "启动.bat"
+    if candidate.exists():
+        launcher = candidate
+        log(f"找到启动脚本 (known name): {launcher.name}")
+
+    # 方法 2：按内容匹配（找包含 app.py 的 bat，排除 apply_update/安装依赖）
+    if not launcher:
+        skip_names = {"apply_update.bat", "安装依赖.bat"}
+        for f in BASE_DIR.iterdir():
+            if f.suffix.lower() != ".bat":
+                continue
+            if f.name in skip_names:
+                continue
+            try:
+                content = f.read_text(encoding="utf-8", errors="replace")
+                if "app.py" in content:
+                    launcher = f
+                    log(f"找到启动脚本 (content match): {launcher.name}")
+                    break
+            except Exception:
+                pass
+
+    if not launcher:
+        log("[WARN] 未找到启动 bat，请手动启动应用")
+        return
+
+    launcher_str = str(launcher)
+
+    # 启动：os.startfile（ShellExecuteW，原生 Unicode 支持）
+    try:
+        os.startfile(launcher_str)
+        log(f"已启动 (os.startfile): {launcher.name}")
+        return
+    except Exception as e:
+        log(f"[WARN] os.startfile 失败: {e}")
+
+    # 回退 1：subprocess.Popen + CREATE_NEW_CONSOLE
+    try:
+        subprocess.Popen(
+            [launcher_str],
+            cwd=str(BASE_DIR),
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        log(f"已启动 (CreateProcess): {launcher.name}")
+        return
+    except Exception as e:
+        log(f"[WARN] CreateProcess 失败: {e}")
+
+    # 回退 2：临时 ASCII bat
+    try:
+        import tempfile
+        tmp_bat = os.path.join(tempfile.gettempdir(), "restart_mytool.bat")
+        with open(tmp_bat, "w", encoding="gbk", errors="replace") as tf:
+            tf.write(f'@echo off\r\ncd /d "{launcher_str}"\r\n')
+        os.startfile(tmp_bat)
+        log(f"已启动 (tmp bat): {launcher.name}")
+    except Exception as e:
+        log(f"[WARN] 所有启动方式均失败: {e}")
+        log(f"请手动双击: {launcher_str}")
 
 
 if __name__ == "__main__":

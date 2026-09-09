@@ -41,14 +41,24 @@ SENSITIVE_KEYS = {"api_key"}
 
 
 def load_config() -> dict:
-    """加载配置；首次运行创建默认 config.json。"""
+    """加载配置；首次运行创建默认 config.json。自动清理历史脏数据。"""
     if not CONFIG_FILE.exists():
         save_config(DEFAULT_CONFIG)
         return DEFAULT_CONFIG.copy()
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             cfg = json.load(f)
-        return _merge_defaults(cfg)
+        cfg = _merge_defaults(cfg)
+        # 自动清理：旧版 Bug 导致 api_key 被写入了 "***" 前缀
+        # 例: "***sk-dec950a0..." -> 清为 ""，让用户重新输入
+        llm = cfg.get("llm", {})
+        key = llm.get("api_key", "")
+        if key and key.startswith("***") and len(key) > 3:
+            real_key = key[3:]
+            print(f"[CONFIG] 检测到历史脏 Key (含***前缀)，自动清理为空，请重新输入")
+            llm["api_key"] = ""
+            save_config(cfg)
+        return cfg
     except (json.JSONDecodeError, OSError):
         return DEFAULT_CONFIG.copy()
 
