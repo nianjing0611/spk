@@ -1467,6 +1467,11 @@ function switchMode(mode, evt) {
   } else {
     document.getElementById('imageMode').style.display = 'none';
     document.getElementById('videoMode').style.display = 'flex';
+    // 启动轮询获取已有数据（关键帧/背景替换图）
+    if (!vidPollTimer) {
+      vidPollTimer = setInterval(pollVideoState, 3000);
+      pollVideoState();
+    }
   }
 }
 

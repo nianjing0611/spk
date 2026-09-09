@@ -1319,8 +1319,45 @@ def video_state_route():
             "logs": video_state["logs"][-30:],
             "video_duration": video_state["video_duration"],
         }
+        # idle 阶段从文件系统扫描关键帧和背景替换图
+        if video_state["step"] == "idle":
+            cfg = load_config()
+            out_dir = resolve_output_dir(cfg)
+            # 关键帧/替换后图片 在 output_dir 的父目录下
+            parent_dir = out_dir.parent if out_dir.name == "替换后图片" else out_dir
+            kf_dir = parent_dir / "关键帧"
+            bg_dir = parent_dir / "替换后图片"
+            if not bg_dir.exists() and out_dir.name != "替换后图片":
+                bg_dir = out_dir
+            kfs = []
+            if kf_dir.exists():
+                for f in sorted(kf_dir.glob("*.png")):
+                    vid_id = 0
+                    # 从文件名提取 id：视频X_keyframe.png
+                    m = re.search(r'视频(\d+)', f.name)
+                    if m:
+                        vid_id = int(m.group(1)) - 1
+                    kfs.append({
+                        "id": vid_id,
+                        "name": f.stem,
+                        "keyframe": str(f).replace("\\", "/"),
+                        "bg_saved_path": "",
+                        "status": "keyframe_ok",
+                    })
+            # 也扫描背景替换图
+            if bg_dir.exists():
+                for f in sorted(bg_dir.glob("*.png")):
+                    m = re.search(r'视频(\d+)', f.name)
+                    if m:
+                        vid_id = int(m.group(1)) - 1
+                        for k in kfs:
+                            if k["id"] == vid_id:
+                                k["bg_saved_path"] = str(f).replace("\\", "/")
+                                k["status"] = "bg_done"
+                                break
+            safe["keyframes"] = kfs
         # extracting / bg_generating 阶段回传关键帧
-        if video_state["step"] in ("extracting", "replacing"):
+        if video_state["step"] in ("extracting", "replacing", "awaiting_confirm", "generating", "done"):
             safe["keyframes"] = [
                 {
                     "id": v["id"],
