@@ -68,6 +68,36 @@ UPDATES_DIR = BASE_DIR / "_updates"
 UPDATES_DIR.mkdir(exist_ok=True)
 PENDING_UPDATE_FILE = BASE_DIR / ".update_pending.json"
 
+# 视频模式状态（与图片模式 state 独立）
+video_state_lock = threading.Lock()
+confirm_event = threading.Event()  # 人工确认 gate
+video_state = {
+    "running": False,
+    "step": "idle",  # idle / extracting / replacing / awaiting_confirm / generating / done
+    "videos": [],    # [{id, name, path, duration, keyframe, bg_submit_id, bg_image_url, bg_saved_path, confirmed, vid_submit_id, output_path, status}]
+    "total": 0,
+    "done": 0,
+    "running_count": 0,
+    "logs": [],
+    "prompt_bg": "",
+    "prompt_vid": "",
+    "video_duration": 5,
+    "output_dir": "",
+    "confirmed_ids": [],  # 用户勾选确认的图片 id 列表
+}
+VIDEO_UPLOAD_DIR = BASE_DIR / "video_uploads"
+VIDEO_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+ALLOWED_VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+
+def vadd_log(msg: str, level: str = "info"):
+    """视频模式日志，保留最近 100 条。"""
+    entry = {"time": datetime.now().strftime("%H:%M:%S"), "msg": msg, "level": level}
+    with video_state_lock:
+        video_state["logs"].append(entry)
+        if len(video_state["logs"]) > 100:
+            video_state["logs"].pop(0)
+
+
 
 def add_log(msg: str, level: str = "info"):
     """添加日志，保留最近 100 条（线程安全）。"""
@@ -1134,6 +1164,500 @@ def main():
     print("=" * 50)
     app.run(host="127.0.0.1", port=9527, debug=False, threaded=True)
 
+
+
+
+# ==================== 视频换背景路由 ====================
+
+@app.route("/api/video/upload", methods=["POST"])
+def video_upload():
+    """上传视频文件。"""
+    VIDEO_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    if "file" not in request.files:
+        return jsonify({"error": "无文件"}), 400
+    f = request.files["file"]
+    if not f.filename:
+        return jsonify({"error": "空文件名"}), 400
+    raw_name = os.path.basename(f.filename)
+    safe_stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", Path(raw_name).stem)
+    ext = Path(raw_name).suffix.lower()
+    if ext not in ALLOWED_VIDEO_EXT:
+        return jsonify({"error": f"不支持的文件类型 {ext}，支持: mp4/mov/avi/mkv/webm"}), 400
+    final_stem = safe_stem or "video"
+    dest = VIDEO_UPLOAD_DIR / f"{final_stem}{ext}"
+    n = 1
+    while dest.exists():
+        dest = VIDEO_UPLOAD_DIR / f"{final_stem}_{n}{ext}"
+        n += 1
+    tmp_path = VIDEO_UPLOAD_DIR / f".tmp_{os.getpid()}_{int(time.time()*1000)}{ext}"
+    try:
+        f.save(str(tmp_path))
+        size = tmp_path.stat().st_size
+        if size == 0:
+            raise IOError("上传文件为空")
+        os.replace(str(tmp_path), str(dest))
+    except Exception as e:
+        tmp_path.unlink(missing_ok=True)
+        return jsonify({"error": f"写入失败: {e}"}), 500
+    return jsonify({"path": str(dest), "name": dest.name, "size": size})
+
+
+@app.route("/api/video/start", methods=["POST"])
+def video_start():
+    """启动视频换背景流水线（抽帧 + 换背景 → 暂停等确认）。"""
+    with video_state_lock:
+        if video_state["running"]:
+            return jsonify({"error": "视频任务进行中"}), 400
+    data = request.json or {}
+    videos = data.get("videos", [])
+    prompt_bg = data.get("prompt_bg", "")
+    prompt_vid = data.get("prompt_vid", "")
+    video_duration = int(data.get("video_duration", 5))
+    video_duration = max(4, min(15, video_duration))
+    if not videos or not prompt_bg:
+        return jsonify({"error": "请添加视频并填写背景替换提示词"}), 400
+
+    cfg = load_config()
+    output_dir = resolve_output_dir(cfg)
+    img_cfg = cfg.get("image", {}) or {}
+    cli_path = img_cfg.get("cli_path", "auto")
+    try:
+        max_concurrency = int(img_cfg.get("max_concurrency", 4))
+    except (TypeError, ValueError):
+        max_concurrency = 4
+    max_concurrency = max(1, min(16, max_concurrency))
+    model_version = img_cfg.get("model_version", "5.0")
+    resolution_type = img_cfg.get("resolution_type", "2k")
+    query_timeout = int(img_cfg.get("query_timeout", 1200) or 1200)
+
+    # 重置状态
+    confirm_event.clear()
+    with video_state_lock:
+        video_state["running"] = True
+        video_state["step"] = "extracting"
+        video_state["videos"] = []
+        video_state["total"] = len(videos)
+        video_state["done"] = 0
+        video_state["running_count"] = 0
+        video_state["logs"] = []
+        video_state["prompt_bg"] = prompt_bg
+        video_state["prompt_vid"] = prompt_vid
+        video_state["video_duration"] = video_duration
+        video_state["output_dir"] = str(output_dir)
+        video_state["confirmed_ids"] = []
+
+    t = threading.Thread(
+        target=process_video_task,
+        args=(
+            videos, prompt_bg, prompt_vid, str(output_dir), cli_path,
+            max_concurrency, model_version, resolution_type, query_timeout, video_duration,
+        ),
+        daemon=True,
+    )
+    t.start()
+    return jsonify({"success": True, "total": len(videos)})
+
+
+@app.route("/api/video/state", methods=["GET"])
+def video_state_route():
+    """返回视频任务状态。"""
+    with video_state_lock:
+        # 只回传必要字段（避免传 path 等长字段）
+        safe = {
+            "running": video_state["running"],
+            "step": video_state["step"],
+            "total": video_state["total"],
+            "done": video_state["done"],
+            "running_count": video_state["running_count"],
+            "logs": video_state["logs"][-30:],
+            "video_duration": video_state["video_duration"],
+        }
+        # awaiting_confirm 阶段回传图片列表（含 id/url）
+        if video_state["step"] == "awaiting_confirm":
+            safe["bg_images"] = [
+                {
+                    "id": v["id"],
+                    "name": v["name"],
+                    "bg_saved_path": v.get("bg_saved_path", "").replace("\\", "/"),
+                    "bg_image_url": v.get("bg_image_url", ""),
+                    "duration": v.get("duration", 0),
+                    "status": v.get("status", ""),
+                }
+                for v in video_state["videos"]
+            ]
+        # generating / done 阶段回传视频产出
+        if video_state["step"] in ("generating", "done"):
+            safe["outputs"] = [
+                {
+                    "id": v["id"],
+                    "name": v["name"],
+                    "status": v.get("status", ""),
+                    "output_path": v.get("output_path", "").replace("\\", "/"),
+                    "duration": v.get("duration", 0),
+                    "use_mode": v.get("use_mode", ""),
+                }
+                for v in video_state["videos"]
+                if v.get("output_path")
+            ]
+        return jsonify(safe)
+
+
+@app.route("/api/video/confirm", methods=["POST"])
+def video_confirm():
+    """接收勾选的图片 ID 列表，继续 step3。"""
+    data = request.json or {}
+    confirmed_ids = data.get("confirmed_ids", [])
+    with video_state_lock:
+        video_state["confirmed_ids"] = confirmed_ids
+        video_state["step"] = "generating"
+    confirm_event.set()  # 唤醒流水线主线程
+    return jsonify({"success": True, "count": len(confirmed_ids)})
+
+
+@app.route("/api/video/stop", methods=["POST"])
+def video_stop():
+    """停止视频任务。"""
+    with video_state_lock:
+        video_state["running"] = False
+        video_state["step"] = "idle"
+    confirm_event.set()  # 如果卡在 wait，立即解除阻塞
+    vadd_log("已请求停止", "warn")
+    return jsonify({"success": True})
+
+
+@app.route("/api/video/outputs", methods=["GET"])
+def video_outputs():
+    """列出视频产出目录下所有 mp4。"""
+    with video_state_lock:
+        out_dir = video_state.get("output_dir", "")
+    if not out_dir or not os.path.isdir(out_dir):
+        return jsonify({"files": []})
+    files = []
+    for f in Path(out_dir).glob("*_AI_*.mp4"):
+        files.append({
+            "name": f.name,
+            "path": str(f).replace("\\", "/"),
+            "size": f.stat().st_size,
+        })
+    files.sort(key=lambda x: x["name"])
+    return jsonify({"files": files})
+
+
+# ==================== 视频流水线主函数 ====================
+
+def process_video_task(
+    videos, prompt_bg, prompt_vid, output_dir, cli_path,
+    max_concurrency=4, model_version="5.0", resolution_type="2k",
+    query_timeout=1200, video_duration=5,
+):
+    """三步流水线：抽帧 → image2image 换背景 → 等确认 → 生视频。"""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    # 初始化 videos 列表
+    vid_list = []
+    for i, v in enumerate(videos):
+        vid_list.append({
+            "id": i,
+            "name": v.get("name", f"视频{i+1}"),
+            "path": v.get("path", ""),
+            "duration": 0,
+            "keyframe": "",
+            "bg_submit_id": "",
+            "bg_image_url": "",
+            "bg_saved_path": "",
+            "vid_submit_id": "",
+            "output_path": "",
+            "status": "pending",
+            "use_mode": "",  # multimodal / image2video
+        })
+
+    def _vcanceled():
+        with video_state_lock:
+            return not video_state["running"]
+
+    def _vrunning_count(delta):
+        with video_state_lock:
+            video_state["running_count"] = max(0, video_state.get("running_count", 0) + delta)
+
+    # ============================================================
+    # Step 1: 抽帧 + 检测时长（串行，ffmpeg 很快）
+    # ============================================================
+    with video_state_lock:
+        video_state["step"] = "extracting"
+    vadd_log(f"[Step1/3] 抽帧 + 检测时长（{len(vid_list)} 个视频）...")
+
+    for v in vid_list:
+        if _vcanceled():
+            _finalize_video()
+            return
+        with video_state_lock:
+            video_state["done"] = v["id"]
+            video_state["step"] = "extracting"
+        dur = image_provider.get_video_duration(v["path"])
+        v["duration"] = dur
+        kf_path = os.path.join(output_dir, "关键帧", f"视频{v['id']+1}_keyframe.png")
+        os.makedirs(os.path.dirname(kf_path), exist_ok=True)
+        ok = image_provider.extract_keyframe(v["path"], kf_path)
+        if ok:
+            v["keyframe"] = kf_path
+            v["status"] = "keyframe_ok"
+            vadd_log(f"[抽帧OK] {v['name']} (时长 {dur:.1f}s)")
+        else:
+            v["status"] = "keyframe_fail"
+            vadd_log(f"[抽帧失败] {v['name']}", "error")
+
+    if _vcanceled():
+        _finalize_video()
+        return
+
+    # ============================================================
+    # Step 2: image2image 换背景（并发 submit + 并发 query/download）
+    # ============================================================
+    with video_state_lock:
+        video_state["step"] = "replacing"
+        video_state["done"] = 0
+    bg_img_dir = os.path.join(output_dir, "替换后图片")
+    os.makedirs(bg_img_dir, exist_ok=True)
+    vadd_log(f"[Step2/3] image2image 换背景（并发 {max_concurrency} 路）...")
+
+    # 2.1 并发 submit
+    submitted_bg = []
+    def _do_bg_submit(v):
+        if _vcanceled():
+            return None
+        r = image_provider.submit(
+            v["keyframe"], prompt_bg, "1:1", cli_path,
+            model_version=model_version, resolution_type=resolution_type,
+        )
+        sid = r.get("submit_id")
+        if sid:
+            return (v, sid)
+        return None
+
+    with ThreadPoolExecutor(max_workers=max_concurrency) as ex:
+        futures = {ex.submit(_do_bg_submit, v): v for v in vid_list if v["keyframe"]}
+        done_count = 0
+        for fut in as_completed(futures):
+            if _vcanceled():
+                break
+            res = fut.result()
+            done_count += 1
+            with video_state_lock:
+                video_state["done"] = done_count
+                video_state["current"] = f"[换背景提交 {done_count}/{len(vid_list)}]"
+            if res:
+                v, sid = res
+                v["bg_submit_id"] = sid
+                submitted_bg.append(v)
+                vadd_log(f"[提交OK] {v['name']} → {sid}")
+            else:
+                orig = futures[fut]
+                orig["status"] = "bg_submit_fail"
+                vadd_log(f"[提交失败] {orig['name']}", "error")
+
+    if _vcanceled():
+        _finalize_video()
+        return
+
+    # 2.2 并发 query + 下载背景图
+    def _do_bg_poll(v):
+        _vrunning_count(+1)
+        try:
+            start = time.time()
+            while time.time() - start < query_timeout:
+                if _vcanceled():
+                    return False
+                qr = image_provider.query(v["bg_submit_id"], cli_path)
+                status = qr.get("gen_status", "")
+                if status == "success":
+                    url = image_provider.extract_image_url(qr)
+                    if url:
+                        v["bg_image_url"] = url
+                        # 下载保存
+                        save_name = f"视频{v['id']+1}_AI_背景替换.png"
+                        dest = os.path.join(bg_img_dir, save_name)
+                        try:
+                            urllib.request.urlretrieve(url, dest)
+                            v["bg_saved_path"] = dest
+                            v["status"] = "bg_done"
+                            return True
+                        except Exception as e:
+                            v["status"] = "bg_download_fail"
+                            vadd_log(f"[下载失败] {v['name']}: {e}", "error")
+                            return False
+                if status in ("fail", "error"):
+                    v["status"] = "bg_query_fail"
+                    return False
+                time.sleep(5)
+            v["status"] = "bg_timeout"
+            return False
+        finally:
+            _vrunning_count(-1)
+
+    with ThreadPoolExecutor(max_workers=max_concurrency) as ex:
+        futures = {ex.submit(_do_bg_poll, v): v for v in submitted_bg}
+        done_count = 0
+        for fut in as_completed(futures):
+            if _vcanceled():
+                break
+            ok = fut.result()
+            done_count += 1
+            with video_state_lock:
+                video_state["done"] = done_count
+            v = futures[fut]
+            if ok:
+                vadd_log(f"[换背景OK {done_count}/{len(submitted_bg)}] {v['name']}")
+            else:
+                vadd_log(f"[换背景失败 {done_count}/{len(submitted_bg)}] {v['name']}", "error")
+
+    if _vcanceled():
+        _finalize_video()
+        return
+
+    # ============================================================
+    # Step 2.5: 暂停，等前端勾选确认
+    # ============================================================
+    with video_state_lock:
+        video_state["step"] = "awaiting_confirm"
+        video_state["done"] = 0
+    vadd_log("[Step2.5] 等待人工确认勾选图片（前端响提示音）...")
+
+    confirm_event.wait()  # 阻塞，直到 /api/video/confirm 或 /api/video/stop 唤醒
+
+    if _vcanceled():
+        _finalize_video()
+        return
+
+    # 取出用户勾选的视频
+    with video_state_lock:
+        confirmed_ids = list(video_state["confirmed_ids"])
+    confirmed_videos = [v for v in vid_list if v["id"] in confirmed_ids and v["bg_saved_path"]]
+    vadd_log(f"[确认] 勾选了 {len(confirmed_videos)} 个视频，开始生成视频...")
+
+    if not confirmed_videos:
+        vadd_log("没有勾选任何视频，任务结束", "warn")
+        _finalize_video()
+        return
+
+    # ============================================================
+    # Step 3: 视频生成（按时长分支 + 用户选择 video_duration）
+    # ============================================================
+    with video_state_lock:
+        video_state["step"] = "generating"
+        video_state["total"] = len(confirmed_videos)
+        video_state["done"] = 0
+
+    vid_output_dir = os.path.join(output_dir, "生成视频")
+    os.makedirs(vid_output_dir, exist_ok=True)
+
+    # 3.1 并发 submit（按时长分支选不同命令）
+    submitted_vid = []
+    def _do_vid_submit(v):
+        if _vcanceled():
+            return None
+        # 按原视频时长分支
+        if v["duration"] >= 2.0:
+            v["use_mode"] = "multimodal"
+            r = image_provider.submit_multimodal2video(
+                v["bg_saved_path"], v["path"], prompt_vid, cli_path,
+                model_version="seedance2.0fast_vip",
+                duration=video_duration, ratio="9:16", video_resolution="1080p",
+            )
+        else:
+            v["use_mode"] = "image2video"
+            r = image_provider.submit_image2video(
+                v["bg_saved_path"], prompt_vid, cli_path,
+                model_version="seedance2.0fast_vip",
+                duration=video_duration, ratio="9:16",
+            )
+        sid = r.get("submit_id")
+        if sid:
+            return (v, sid)
+        return None
+
+    with ThreadPoolExecutor(max_workers=max_concurrency) as ex:
+        futures = {ex.submit(_do_vid_submit, v): v for v in confirmed_videos}
+        done_count = 0
+        for fut in as_completed(futures):
+            if _vcanceled():
+                break
+            res = fut.result()
+            done_count += 1
+            with video_state_lock:
+                video_state["done"] = done_count
+            if res:
+                v, sid = res
+                v["vid_submit_id"] = sid
+                submitted_vid.append(v)
+                vadd_log(f"[视频提交OK] {v['name']} ({v['use_mode']}) → {sid}")
+            else:
+                orig = futures[fut]
+                orig["status"] = "vid_submit_fail"
+                vadd_log(f"[视频提交失败] {orig['name']}", "error")
+
+    if _vcanceled():
+        _finalize_video()
+        return
+
+    # 3.2 并发 query + 下载视频
+    def _do_vid_poll(v):
+        _vrunning_count(+1)
+        try:
+            start = time.time()
+            while time.time() - start < query_timeout * 2:  # 视频生成更慢，给 2 倍超时
+                if _vcanceled():
+                    return False
+                qr = image_provider.query(v["vid_submit_id"], cli_path)
+                status = qr.get("gen_status", "")
+                if status == "success":
+                    url = image_provider.extract_video_url(qr)
+                    if url:
+                        save_name = f"视频{v['id']+1}_AI_背景替换.mp4"
+                        dest = os.path.join(vid_output_dir, save_name)
+                        try:
+                            urllib.request.urlretrieve(url, dest)
+                            v["output_path"] = dest
+                            v["status"] = "video_done"
+                            return True
+                        except Exception as e:
+                            v["status"] = "vid_download_fail"
+                            vadd_log(f"[视频下载失败] {v['name']}: {e}", "error")
+                            return False
+                if status in ("fail", "error"):
+                    v["status"] = "vid_query_fail"
+                    return False
+                time.sleep(5)
+            v["status"] = "vid_timeout"
+            return False
+        finally:
+            _vrunning_count(-1)
+
+    with ThreadPoolExecutor(max_workers=max_concurrency) as ex:
+        futures = {ex.submit(_do_vid_poll, v): v for v in submitted_vid}
+        done_count = 0
+        for fut in as_completed(futures):
+            if _vcanceled():
+                break
+            ok = fut.result()
+            done_count += 1
+            with video_state_lock:
+                video_state["done"] = done_count
+            v = futures[fut]
+            if ok:
+                vadd_log(f"[视频OK {done_count}/{len(submitted_vid)}] {v['name']}")
+            else:
+                vadd_log(f"[视频失败 {done_count}/{len(submitted_vid)}] {v['name']}", "error")
+
+    _finalize_video()
+
+
+def _finalize_video():
+    """结束视频任务。"""
+    with video_state_lock:
+        video_state["running"] = False
+        video_state["step"] = "done"
+        video_state["running_count"] = 0
+    vadd_log("视频任务结束")
 
 if __name__ == "__main__":
     main()

@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -210,6 +210,13 @@ textarea { font-family: inherit; }
 textarea::placeholder, input::placeholder { color: var(--text-dim); }
 details summary { color: var(--text-dim); }
 details summary:hover { color: var(--highlight2); }
+/* 模式切换 tab */
+.mode-tabs { display: flex; background: var(--panel); border-bottom: 1px solid var(--border); padding: 0 16px; }
+.mode-tab { padding: 10px 20px; background: transparent; border: none; color: var(--text-dim); font-size: 13px; cursor: pointer; border-bottom: 2px solid transparent; transition: var(--transition); font-weight: 500; }
+.mode-tab:hover { color: var(--text); }
+.mode-tab.active { color: var(--highlight); border-bottom-color: var(--highlight); text-shadow: var(--glow); }
+#imageMode { display: flex; flex: 1; flex-direction: row; overflow: hidden; }
+#videoMode { display: none; flex: 1; flex-direction: row; overflow: hidden; }
 </style>
 </head>
 <body>
@@ -235,7 +242,13 @@ details summary:hover { color: var(--highlight2); }
     <button onclick="checkUpdate()">检查更新</button>
     <button onclick="doLogout()">登出</button>
   </div>
+  <!-- 模式切换 -->
+  <div class="mode-tabs">
+    <button class="mode-tab active" onclick="switchMode('image')">图片换背景</button>
+    <button class="mode-tab" onclick="switchMode('video')">视频换背景</button>
+  </div>
   <div class="content">
+  <div id="imageMode">
     <!-- 左：源图片 -->
     <div class="col col-left">
       <div class="section-title">源图片</div>
@@ -306,6 +319,60 @@ details summary:hover { color: var(--highlight2); }
   </div>
 </div>
 
+  </div>
+  <!-- 视频模式 -->
+  <div id="videoMode" style="display:none;flex:1;flex-direction:row;overflow:hidden">
+    <!-- 左：视频上传 -->
+    <div class="col col-left">
+      <div class="section-title">源视频</div>
+      <div class="drop-zone" id="vidDropZone" onclick="document.getElementById('vidFileInput').click()">
+        <p>拖拽视频到这里<br>或点击选择</p>
+      </div>
+      <input type="file" id="vidFileInput" multiple accept="video/*" style="display:none" onchange="handleVideoFiles(this.files)">
+      <div class="img-list" id="vidList"></div>
+    </div>
+    <!-- 中：流水线 -->
+    <div class="col col-mid">
+      <div class="section-title">背景替换提示词</div>
+      <textarea id="vidPromptBg" placeholder="保持产品不变，将背景替换为暖调餐桌场景，蓬江榨菜包装+陶瓷碗碟+暖光吊灯..." style="width:100%;min-height:64px;padding:10px;background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius-sm);font-size:13px;resize:vertical;font-family:inherit"></textarea>
+      <div class="section-title" style="margin-top:10px">视频生成提示词</div>
+      <textarea id="vidPromptVid" placeholder="1:1复刻参考图静态部分 + 1:1复刻原视频动态部分，去除水印..." style="width:100%;min-height:48px;padding:10px;background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius-sm);font-size:13px;resize:vertical;font-family:inherit"></textarea>
+      <div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+        <span style="font-size:12px;color:var(--text-dim);white-space:nowrap">视频时长：</span>
+        <select id="videoDuration" onchange="updateVidEstimate()" style="flex:0 0 80px;padding:6px;background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius-sm);font-size:13px">
+          <option value="4">4 秒</option>
+          <option value="5" selected>5 秒</option>
+          <option value="6">6 秒</option>
+          <option value="8">8 秒</option>
+          <option value="10">10 秒</option>
+          <option value="12">12 秒</option>
+          <option value="15">15 秒</option>
+        </select>
+        <span id="vidCreditEst" style="font-size:12px;color:var(--text-dim)">预估 ~48 积分/个</span>
+      </div>
+      <div style="margin-top:10px;display:flex;gap:8px">
+        <button id="btnVidStart" style="flex:1;padding:9px" onclick="startVideoPipeline()">开始抽帧+换背景</button>
+        <button style="flex:1;padding:9px;background:var(--panel2);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text);cursor:pointer" onclick="stopVideoTask()">停止</button>
+      </div>
+      <!-- 勾选区 -->
+      <div id="vidConfirmArea" style="display:none;margin-top:12px">
+        <div class="section-title">勾选确认（只对勾选的生成视频）</div>
+        <div id="bgImageGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin-top:6px;max-height:240px;overflow-y:auto"></div>
+        <button style="margin-top:8px;padding:9px;width:100%" onclick="confirmAndGenerate()">确认勾选项并生成视频</button>
+      </div>
+    </div>
+    <!-- 右：进度 -->
+    <div class="col col-right">
+      <div class="section-title">进度</div>
+      <div class="progress-box">
+        <div class="progress-num" id="vidProgressNum">0 / 0</div>
+        <div class="progress-bar"><div class="progress-fill" id="vidProgressFill"></div></div>
+        <div class="current-task" id="vidCurrentTask"></div>
+      </div>
+      <div class="section-title">日志</div>
+      <div class="log-box" id="vidLogBox"></div>
+    </div>
+  </div>
 <!-- 设置弹窗 -->
 <div class="modal-overlay" id="settingsModal">
   <div class="modal">
@@ -1158,7 +1225,8 @@ async function pollState() {
       loadOutputs();
       resetStartBtn();
       resetPauseBtn();
-      document.getElementById('currentTask').textContent = '✅ 任务完成';
+document.getElementById('currentTask').textContent = '✅ 任务完成';
+      playNotificationSound();
     }
     window._lastRunning = d.running;
     // 同步暂停按钮状态（被后端状态纠正）
@@ -1249,6 +1317,162 @@ async function checkCredit() {
 
 // 启动
 bootstrap();
+
+// ===== 视频模式 =====
+let vidFiles = [];
+let vidPollTimer = null;
+let _lastStep = 'idle';
+
+function switchMode(mode) {
+  const tabs = document.querySelectorAll('.mode-tab');
+  tabs.forEach(t => t.classList.remove('active'));
+  event.target.classList.add('active');
+  if (mode === 'image') {
+    document.getElementById('imageMode').style.display = 'flex';
+    document.getElementById('videoMode').style.display = 'none';
+    if (vidPollTimer) { clearInterval(vidPollTimer); vidPollTimer = null; }
+  } else {
+    document.getElementById('imageMode').style.display = 'none';
+    document.getElementById('videoMode').style.display = 'flex';
+  }
+}
+
+async function handleVideoFiles(files) {
+  for (const f of files) {
+    if (!f.type.startsWith('video/')) continue;
+    const fd = new FormData();
+    fd.append('file', f);
+    try {
+      const r = await fetch('/api/video/upload', { method: 'POST', body: fd });
+      const d = await r.json();
+      if (d.error) { alert(d.error); continue; }
+      vidFiles.push({ path: d.path, name: d.name, size: d.size });
+      renderVidFiles();
+    } catch(e) { alert('上传失败：' + e.message); }
+  }
+}
+
+function renderVidFiles() {
+  const list = document.getElementById('vidList');
+  list.innerHTML = vidFiles.map((f, i) => `
+    <div class="img-item">
+      <span style="font-size:12px;color:var(--text)">${f.name}</span>
+      <button onclick="vidFiles.splice(${i},1);renderVidFiles()" style="float:right">✕</button>
+    </div>
+  `).join('');
+}
+
+function updateVidEstimate() {
+  const dur = parseInt(document.getElementById('videoDuration').value);
+  const est = Math.round(48 * (dur / 5));
+  document.getElementById('vidCreditEst').textContent = `预估 ~${est} 积分/个`;
+}
+
+async function startVideoPipeline() {
+  if (!vidFiles.length) { alert('请添加视频'); return; }
+  const promptBg = document.getElementById('vidPromptBg').value.trim();
+  const promptVid = document.getElementById('vidPromptVid').value.trim();
+  if (!promptBg) { alert('请填写背景替换提示词'); return; }
+  const btn = document.getElementById('btnVidStart');
+  btn.disabled = true; btn.style.opacity = '0.6'; btn.textContent = '运行中...';
+  try {
+    const r = await fetch('/api/video/start', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        videos: vidFiles.map(f => ({path: f.path, name: f.name})),
+        prompt_bg: promptBg,
+        prompt_vid: promptVid || promptBg,
+        video_duration: parseInt(document.getElementById('videoDuration').value),
+      })
+    });
+    const d = await r.json();
+    if (d.error) { alert(d.error); btn.disabled=false; btn.style.opacity='1'; btn.textContent='开始抽帧+换背景'; return; }
+    if (vidPollTimer) clearInterval(vidPollTimer);
+    vidPollTimer = setInterval(pollVideoState, 2000);
+    pollVideoState();
+  } catch(e) { alert('启动失败：' + e.message); btn.disabled=false; btn.style.opacity='1'; btn.textContent='开始抽帧+换背景'; }
+}
+
+async function pollVideoState() {
+  try {
+    const r = await fetch('/api/video/state');
+    const d = await r.json();
+    document.getElementById('vidProgressNum').textContent = `${d.done} / ${d.total}`;
+    document.getElementById('vidProgressFill').style.width = d.total ? (d.done/d.total*100)+'%' : '0';
+    const rc = d.running_count || 0;
+    const suf = (rc > 0 && d.running) ? ` [并发 ${rc}路]` : '';
+    document.getElementById('vidCurrentTask').textContent = (d.step || '') + suf;
+    const lb = document.getElementById('vidLogBox');
+    lb.innerHTML = (d.logs||[]).map(l => `<div class="log-line ${l.level||'info'}"><span class="time">${l.time}</span> <span class="msg">${l.msg}</span></div>`).join('');
+    lb.scrollTop = lb.scrollHeight;
+    // 勾选区（awaiting_confirm）
+    if (d.step === 'awaiting_confirm' && _lastStep !== 'awaiting_confirm') {
+      playNotificationSound();
+      renderBgImages(d.bg_images || []);
+      document.getElementById('vidConfirmArea').style.display = 'block';
+    }
+    // 结束
+    if (!d.running && _lastStep !== 'idle' && d.step === 'done') {
+      playNotificationSound();
+      const btn = document.getElementById('btnVidStart');
+      btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '开始抽帧+换背景';
+      if (vidPollTimer) { clearInterval(vidPollTimer); vidPollTimer = null; }
+      document.getElementById('vidCurrentTask').textContent = '✅ 视频任务完成';
+    }
+    _lastStep = d.step;
+  } catch(e) {}
+}
+
+function renderBgImages(images) {
+  const grid = document.getElementById('bgImageGrid');
+  grid.innerHTML = images.map(img => `
+    <div style="position:relative;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden">
+      <img src="file:///${img.bg_saved_path}" style="width:100%;display:block" alt="${img.name}">
+      <label style="position:absolute;top:4px;right:4px;background:rgba(0,0,0,0.7);padding:2px 6px;border-radius:2px;cursor:pointer">
+        <input type="checkbox" class="bg-check" data-id="${img.id}" checked> ${img.name}
+      </label>
+    </div>
+  `).join('');
+}
+
+async function confirmAndGenerate() {
+  const ids = [...document.querySelectorAll('.bg-check:checked')].map(cb => parseInt(cb.dataset.id));
+  if (!ids.length) { alert('请至少勾选一张图'); return; }
+  document.getElementById('vidConfirmArea').style.display = 'none';
+  try {
+    await fetch('/api/video/confirm', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ confirmed_ids: ids })
+    });
+  } catch(e) { alert('确认失败：' + e.message); }
+}
+
+async function stopVideoTask() {
+  try {
+    await fetch('/api/video/stop', { method: 'POST' });
+    const btn = document.getElementById('btnVidStart');
+    btn.disabled = false; btn.style.opacity = '1'; btn.textContent = '开始抽帧+换背景';
+    if (vidPollTimer) { clearInterval(vidPollTimer); vidPollTimer = null; }
+  } catch(e) { alert('停止失败：' + e.message); }
+}
+
+// ===== 提示音（Web Audio API，不依赖外部文件）=====
+function playNotificationSound() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.frequency.value = 880;
+    osc.type = 'sine';
+    gain.gain.setValueAtTime(0.3, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.5);
+  } catch(e) {}
+}
+
+// 图片模式完成也响提示音（在 pollState 末尾检测 running 变化时调用）
 </script>
 </body>
 </html>
