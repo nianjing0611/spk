@@ -1430,6 +1430,11 @@ async function openVideoOutputFolder() {
 }
 
 // ===== 关键帧/背景图显示 =====
+function imgUrl(p) {
+  if (!p) return '';
+  return '/api/video/file?path=' + encodeURIComponent(p);
+}
+
 function updateKeyframeGrid(images) {
   const grid = document.getElementById('keyframeGrid');
   if (!grid) return;
@@ -1439,8 +1444,8 @@ function updateKeyframeGrid(images) {
   }
   grid.innerHTML = images.map(img => {
     const name = img.name || '';
-    const kfSrc = img.keyframe ? 'file:///' + img.keyframe.replace(/\\/g,'/') : '';
-    const bgSrc = img.bg_saved_path ? 'file:///' + img.bg_saved_path.replace(/\\/g,'/') : '';
+    const kfSrc = imgUrl(img.keyframe);
+    const bgSrc = imgUrl(img.bg_saved_path);
     const showSrc = bgSrc || kfSrc;
     const statusText = img.bg_saved_path ? '✅ 背景替换完成' : (img.keyframe ? '关键帧已抽' : img.status || '');
     return `<div style="position:relative;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden;aspect-ratio:1">
@@ -1558,7 +1563,7 @@ async function pollVideoState() {
 function renderBgImages(images) {
   const grid = document.getElementById('bgImageGrid');
   grid.innerHTML = images.map(img => {
-    const src = img.bg_saved_path ? 'file:///' + img.bg_saved_path.replace(/\\/g,'/') : (img.url || '');
+    const src = imgUrl(img.bg_saved_path) || img.url || '';
     const name = img.name || '';
     return `<div class="confirm-item checked" data-id="${img.id}" onclick="toggleConfirm(this)">
       <img src="${src}" alt="${name}">

@@ -789,6 +789,22 @@ def output_file(name):
         return jsonify({"error": "文件不存在"}), 404
     return send_from_directory(str(d), name)
 
+@app.route("/api/video/file")
+def video_file():
+    """通用文件接口：按绝对路径返回文件（用于关键帧/背景替换图/视频产出预览）。"""
+    fpath = request.args.get("path", "")
+    if not fpath:
+        return jsonify({"error": "无路径"}), 400
+    try:
+        p = Path(fpath).resolve()
+        if not p.is_file():
+            return jsonify({"error": "文件不存在"}), 404
+        return send_file(str(p))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+
 
 # ==================== 版本路由 ====================
 @app.route("/api/version")
