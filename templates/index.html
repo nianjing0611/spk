@@ -244,8 +244,8 @@ details summary:hover { color: var(--highlight2); }
   </div>
   <!-- 模式切换 -->
   <div class="mode-tabs">
-    <button class="mode-tab active" onclick="switchMode('image')">图片换背景</button>
-    <button class="mode-tab" onclick="switchMode('video')">视频换背景</button>
+    <button class="mode-tab active" onclick="switchMode('image', event)">图片换背景</button>
+    <button class="mode-tab" onclick="switchMode('video', event)">视频换背景</button>
   </div>
   <div class="content">
   <div id="imageMode">
@@ -1325,10 +1325,10 @@ let vidFiles = [];
 let vidPollTimer = null;
 let _lastStep = 'idle';
 
-function switchMode(mode) {
+function switchMode(mode, evt) {
   const tabs = document.querySelectorAll('.mode-tab');
   tabs.forEach(t => t.classList.remove('active'));
-  event.target.classList.add('active');
+  evt.target.classList.add('active');
   if (mode === 'image') {
     document.getElementById('imageMode').style.display = 'flex';
     document.getElementById('videoMode').style.display = 'none';
