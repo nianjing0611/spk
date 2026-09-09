@@ -14,7 +14,7 @@ from pathlib import Path
 
 import requests
 
-from flask import Flask, request, jsonify, make_response, send_from_directory
+from flask import Flask, request, jsonify, make_response, send_from_directory, send_file
 from flask_cors import CORS
 
 from config_manager import (
@@ -117,6 +117,9 @@ def auth_check():
     if not path.startswith("/api/"):
         return None
     if path.startswith("/api/auth/"):
+        return None
+    # 放行文件接口（图片/视频预览，<img> 标签可能不带 cookie）
+    if path.startswith("/api/video/file") or path.startswith("/api/output-file"):
         return None
     token = request.cookies.get(get_cookie_name())
     if not check_session(token):
