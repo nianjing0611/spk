@@ -83,7 +83,8 @@ video_state = {
     "prompt_vid": "",
     "video_duration": 5,
     "output_dir": "",
-    "confirmed_ids": [],  # 用户勾选确认的图片 id 列表
+    "confirmed_ids": [],
+        "keyframes": [],  # 用户勾选确认的图片 id 列表
 }
 VIDEO_UPLOAD_DIR = BASE_DIR / "video_uploads"
 VIDEO_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -279,7 +280,12 @@ def start():
         return jsonify({"error": "请添加图片和提示词"}), 400
 
     cfg = load_config()
-    output_dir = resolve_output_dir(cfg)
+    # 优先使用用户选择的输出目录
+    user_output_dir = data.get("output_dir", "")
+    if user_output_dir:
+        output_dir = Path(user_output_dir)
+    else:
+        output_dir = resolve_output_dir(cfg)
     img_cfg = cfg.get("image", {}) or {}
     cli_path = img_cfg.get("cli_path", "auto")
     # 并发参数：默认 4，范围 1~16
@@ -688,6 +694,23 @@ def open_output():
         err_msg = f"{type(e).__name__}: {e}"
         print(f"[OPEN-OUTPUT] 打开失败: {err_msg}")
         return jsonify({"success": False, "error": err_msg, "dir": str(d)}), 500
+
+
+
+@app.route("/api/open-folder", methods=["POST"])
+def open_folder():
+    """打开指定文件夹（接收 path 参数）。"""
+    data = request.json or {}
+    dir_path = data.get("path", "")
+    if not dir_path:
+        return jsonify({"success": False, "error": "未提供路径"}), 400
+    try:
+        d = Path(dir_path)
+        d.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(d))
+        return jsonify({"success": True, "dir": str(d)})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
 
 
 @app.route("/api/pick-folder", methods=["POST"])
@@ -1218,7 +1241,12 @@ def video_start():
         return jsonify({"error": "请添加视频并填写背景替换提示词"}), 400
 
     cfg = load_config()
-    output_dir = resolve_output_dir(cfg)
+    # 优先使用用户选择的输出目录
+    user_output_dir = data.get("output_dir", "")
+    if user_output_dir:
+        output_dir = Path(user_output_dir)
+    else:
+        output_dir = resolve_output_dir(cfg)
     img_cfg = cfg.get("image", {}) or {}
     cli_path = img_cfg.get("cli_path", "auto")
     try:

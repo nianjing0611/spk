@@ -320,7 +320,7 @@ details summary:hover { color: var(--highlight2); }
 
   <!-- 视频模式 -->
   <div id="videoMode" style="display:none;flex:1;flex-direction:row;overflow:hidden">
-    <!-- 左：视频上传 -->
+    <!-- 左：源视频 + 图片预览 -->
     <div class="col col-left">
       <div class="section-title">源视频</div>
       <div class="drop-zone" id="vidDropZone" onclick="document.getElementById('vidFileInput').click()">
@@ -328,14 +328,24 @@ details summary:hover { color: var(--highlight2); }
       </div>
       <input type="file" id="vidFileInput" multiple accept="video/*" style="display:none" onchange="handleVideoFiles(this.files)">
       <div class="img-list" id="vidList"></div>
+
+      <div class="section-title" style="margin-top:12px">关键帧 / 背景替换图</div>
+      <div id="keyframeGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:6px;margin-top:6px;max-height:360px;overflow-y:auto">
+        <p style="font-size:11px;color:var(--text-dim);grid-column:1/-1;text-align:center;padding:20px 0">抽帧后将在此显示关键帧图片</p>
+      </div>
     </div>
-    <!-- 中：流水线 -->
+
+    <!-- 中：流水线配置 -->
     <div class="col col-mid">
       <div class="section-title">背景替换提示词</div>
-      <textarea id="vidPromptBg" placeholder="保持产品不变，将背景替换为暖调餐桌场景，蓬江榨菜包装+陶瓷碗碟+暖光吊灯..." style="width:100%;min-height:64px;padding:10px;background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius-sm);font-size:13px;resize:vertical;font-family:inherit"></textarea>
-      <div class="section-title" style="margin-top:10px">视频生成提示词</div>
-      <textarea id="vidPromptVid" placeholder="1:1复刻参考图静态部分 + 1:1复刻原视频动态部分，去除水印..." style="width:100%;min-height:48px;padding:10px;background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius-sm);font-size:13px;resize:vertical;font-family:inherit"></textarea>
-      <div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+      <textarea id="vidPromptBg" style="width:100%;min-height:64px;padding:10px;background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius-sm);font-size:13px;resize:vertical;font-family:inherit;box-sizing:border-box">保持产品外观完全不变，仅替换背景为暖调餐桌场景：蓬江高山榨菜包装 + 陶瓷碗碟餐具 + 暖光吊灯，柔和自然光，产品居中突出</textarea>
+
+      <details style="margin-top:10px" id="vidPromptVidDetails">
+        <summary class="section-title" style="cursor:pointer;display:flex;align-items:center;gap:4px;list-style:none">视频生成提示词（默认已填，可调整）</summary>
+        <textarea id="vidPromptVid" style="width:100%;min-height:48px;padding:10px;background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius-sm);font-size:13px;resize:vertical;font-family:inherit;margin-top:6px;box-sizing:border-box">1:1复刻参考图静态部分（产品+背景）+ 1:1复刻原视频动态部分（产品动作/电器运行），去除水印，保持画面稳定</textarea>
+      </details>
+
+      <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <span style="font-size:12px;color:var(--text-dim);white-space:nowrap">视频时长：</span>
         <select id="videoDuration" onchange="updateVidEstimate()" style="flex:0 0 80px;padding:6px;background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius-sm);font-size:13px">
           <option value="4">4 秒</option>
@@ -348,10 +358,19 @@ details summary:hover { color: var(--highlight2); }
         </select>
         <span id="vidCreditEst" style="font-size:12px;color:var(--text-dim)">预估 ~48 积分/个</span>
       </div>
+
+      <div class="output-head" style="margin-top:12px">
+        <span class="section-title" style="margin:0">输出目录</span>
+        <span id="vidOutputDirLabel" class="output-dir" title="" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--text-dim);padding:0 8px">未选择（将使用默认目录）</span>
+        <button class="btn-open-dir" onclick="pickVideoOutputFolder()">选择文件夹</button>
+        <button class="btn-open-dir" onclick="openVideoOutputFolder()">打开文件夹</button>
+      </div>
+
       <div style="margin-top:10px;display:flex;gap:8px">
         <button id="btnVidStart" style="flex:1;padding:9px" onclick="startVideoPipeline()">开始抽帧+换背景</button>
         <button style="flex:1;padding:9px;background:var(--panel2);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text);cursor:pointer" onclick="stopVideoTask()">停止</button>
       </div>
+
       <!-- 勾选区 -->
       <div id="vidConfirmArea" style="display:none;margin-top:12px">
         <div class="section-title">勾选确认（只对勾选的生成视频）</div>
@@ -359,6 +378,7 @@ details summary:hover { color: var(--highlight2); }
         <button style="margin-top:8px;padding:9px;width:100%" onclick="confirmAndGenerate()">确认勾选项并生成视频</button>
       </div>
     </div>
+
     <!-- 右：进度 -->
     <div class="col col-right">
       <div class="section-title">进度</div>
@@ -370,6 +390,7 @@ details summary:hover { color: var(--highlight2); }
       <div class="section-title">日志</div>
       <div class="log-box" id="vidLogBox"></div>
     </div>
+  </div>
   </div>
   </div>
 </div>
@@ -1323,6 +1344,47 @@ let vidFiles = [];
 let vidPollTimer = null;
 let _lastStep = 'idle';
 
+
+// ===== 视频输出目录 =====
+let vidOutputDir = '';
+
+async function pickVideoOutputFolder() {
+  try {
+    const r = await fetch('/api/pick-folder', {method:'POST'});
+    const d = await r.json();
+    if (d.path) {
+      vidOutputDir = d.path;
+      const label = document.getElementById('vidOutputDirLabel');
+      if (label) { label.textContent = d.path; label.title = d.path; }
+    }
+  } catch(e) { console.error('pick folder error:', e); }
+}
+
+async function openVideoOutputFolder() {
+  const dir = vidOutputDir || '';
+  if (!dir) { alert('请先选择输出文件夹'); return; }
+  try {
+    await fetch('/api/open-folder', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:dir})});
+  } catch(e) { console.error('open folder error:', e); }
+}
+
+// ===== 关键帧/背景图显示 =====
+function updateKeyframeGrid(images) {
+  const grid = document.getElementById('keyframeGrid');
+  if (!grid) return;
+  if (!images || images.length === 0) {
+    grid.innerHTML = '<p style="font-size:11px;color:var(--text-dim);grid-column:1/-1;text-align:center;padding:20px 0">抽帧后将在此显示关键帧图片</p>';
+    return;
+  }
+  grid.innerHTML = images.map(img => {
+    const name = img.name || img.split('/').pop();
+    return `<div style="position:relative;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden;aspect-ratio:1">
+      <img src="${img.url || img}" style="width:100%;height:100%;object-fit:cover" title="${name}">
+      <div style="position:absolute;bottom:0;left:0;right:0;background:rgba(0,0,0,0.7);color:var(--highlight2);font-size:9px;padding:2px 4px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${name}</div>
+    </div>`;
+  }).join('');
+}
+
 function switchMode(mode, evt) {
   const tabs = document.querySelectorAll('.mode-tab');
   tabs.forEach(t => t.classList.remove('active'));
@@ -1383,6 +1445,7 @@ async function startVideoPipeline() {
         prompt_bg: promptBg,
         prompt_vid: promptVid || promptBg,
         video_duration: parseInt(document.getElementById('videoDuration').value),
+        output_dir: vidOutputDir || '',
       })
     });
     const d = await r.json();
